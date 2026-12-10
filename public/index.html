@@ -51,13 +51,14 @@
         <ul id="peers" class="peers" aria-live="polite"></ul>
         <button id="logout" class="btn ghost small" type="button">Leave session</button>
       </div>
-      <div class="session-pass">
+      <button id="copy-pass" class="session-pass" type="button" title="Copy passphrase">
         <span class="session-label">Session</span>
         <span id="session-pass" class="session-words"></span>
-        <button id="copy-pass" class="icon-btn small" type="button" aria-label="Copy passphrase" title="Copy passphrase">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="2"/></svg>
-        </button>
-      </div>
+        <span class="copy-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+        </span>
+        <span class="visually-hidden">(copy)</span>
+      </button>
       <div class="switch" role="tablist" aria-label="Screen">
         <button id="tab-send" class="switch-opt" type="button" role="tab" aria-controls="view-send" data-view="send">Send</button>
         <button id="tab-items" class="switch-opt" type="button" role="tab" aria-controls="view-items" data-view="items">Shared items <span id="tab-count" class="tab-count"></span></button>

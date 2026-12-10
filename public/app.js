@@ -208,10 +208,20 @@
     const ws = new WebSocket(`${proto}://${location.host}/api/ws?name=${encodeURIComponent(deviceName)}`);
     socket = ws;
 
+    let welcomed = false;
+    let welcomeTimer = null;
+
     ws.onopen = () => {
       retryDelay = 1000;
       clearInterval(pingTimer);
       pingTimer = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('ping'); }, 30000);
+      // The server greets every connection at once. Silence means something in between
+      // (often a company proxy) is holding back WebSocket messages.
+      welcomeTimer = setTimeout(() => {
+        if (welcomed || socket !== ws) return;
+        setNotice('no-messages', 'Connected to the server, but no messages are getting through, so this device can\'t see the others. A company proxy or firewall is probably blocking WebSocket traffic. Retrying…');
+        ws.close();
+      }, WELCOME_TIMEOUT_MS);
     };
 
     ws.onmessage = (e) => {
@@ -219,21 +229,29 @@
       let msg;
       try { msg = JSON.parse(e.data); } catch { return; }
       if (msg.type === 'welcome') {
+        welcomed = true;
+        clearTimeout(welcomeTimer);
+        clearNotice('no-messages');
         for (const pid of [...peers.keys()]) closePeer(pid);
         knownPeers.clear();
+        failures.clear();
         myId = msg.id;
+        for (const p of msg.peers) knownPeers.set(p.id, p.name);
+        renderPeers(); // show the devices before trying to connect, so a failure can't hide them
         // The newcomer starts the connection to everyone already online.
         for (const p of msg.peers) {
-          knownPeers.set(p.id, p.name);
+          watchPeer(p.id);
           createPeer(p.id, true);
         }
-        renderPeers();
       } else if (msg.type === 'peer-joined') {
         knownPeers.set(msg.id, msg.name);
+        watchPeer(msg.id);
         renderPeers();
       } else if (msg.type === 'peer-left') {
         knownPeers.delete(msg.id);
+        failures.delete(msg.id);
         closePeer(msg.id);
+        refreshNotice();
         renderPeers();
       } else if (msg.type === 'peer-renamed') {
         if (knownPeers.has(msg.id)) knownPeers.set(msg.id, msg.name);
@@ -245,6 +263,7 @@
 
     ws.onclose = async () => {
       clearInterval(pingTimer);
+      clearTimeout(welcomeTimer);
       if (socket !== ws || leaving) return;
       // Session gone or signed out: back to the start screen. Otherwise retry with backoff.
       const res = await fetch('/api/me', { cache: 'no-store' }).catch(() => null);
@@ -268,18 +287,90 @@
     sendSocket({ type: 'signal', to, data });
   }
 
+  // ---------- Connection problems: explained on screen ----------
+  const WELCOME_TIMEOUT_MS = 10000;
+  const CONNECT_TIMEOUT_MS = 25000;
+  const failures = new Map(); // peerId -> reason ('no-webrtc-here' | 'no-webrtc-there' | 'blocked')
+  const notices = new Map();  // key -> message; the newest is shown
+  const watchTimers = new Map();
+
+  function setNotice(key, msg) {
+    notices.delete(key);
+    notices.set(key, msg);
+    showNotice();
+  }
+  function clearNotice(key) {
+    notices.delete(key);
+    showNotice();
+  }
+  function showNotice() {
+    const n = $('notice');
+    const msgs = [...notices.values()];
+    n.textContent = msgs.length ? msgs[msgs.length - 1] : '';
+    n.hidden = msgs.length === 0;
+  }
+
+  function failureMessage(reason, name) {
+    if (reason === 'no-webrtc-here') return 'This browser has direct connections (WebRTC) turned off, so it can\'t send or receive. This is usually a company policy. Try another browser on this machine.';
+    if (reason === 'no-webrtc-there') return `${name} has direct connections (WebRTC) turned off in its browser, so it can't connect. This is usually a company policy. Try another browser on that machine.`;
+    return `Couldn't connect directly to ${name}. One of the networks is blocking peer-to-peer traffic, so the server needs a TURN relay (see the README).`;
+  }
+
+  function failPeer(id, reason) {
+    if (!knownPeers.has(id)) return;
+    failures.set(id, reason);
+    refreshNotice();
+    renderPeers();
+  }
+
+  // Show one notice for current connection failures (the most important reason first).
+  function refreshNotice() {
+    const order = ['no-webrtc-here', 'no-webrtc-there', 'blocked'];
+    const worst = [...failures.entries()].filter(([id]) => knownPeers.has(id))
+      .sort((a, b) => order.indexOf(a[1]) - order.indexOf(b[1]))[0];
+    if (worst) setNotice('peers', failureMessage(worst[1], knownPeers.get(worst[0])));
+    else clearNotice('peers');
+  }
+
+  // If a device hasn't connected after a while, say why instead of showing "Connecting" forever.
+  function watchPeer(id) {
+    clearTimeout(watchTimers.get(id));
+    watchTimers.set(id, setTimeout(() => {
+      watchTimers.delete(id);
+      const p = peers.get(id);
+      if (knownPeers.has(id) && !failures.has(id) && !(p && p.state === 'connected')) failPeer(id, 'blocked');
+    }, CONNECT_TIMEOUT_MS));
+  }
+
+  function peerConnected(id) {
+    clearTimeout(watchTimers.get(id));
+    watchTimers.delete(id);
+    if (failures.delete(id)) refreshNotice();
+  }
+
   // ---------- WebRTC peers ----------
   function createPeer(id, initiator) {
     closePeer(id);
-    const pc = new RTCPeerConnection({ iceServers });
+    let pc;
+    try {
+      if (typeof RTCPeerConnection !== 'function') throw new Error('RTCPeerConnection is not available');
+      pc = new RTCPeerConnection({ iceServers });
+    } catch (err) {
+      console.warn('WebRTC unavailable', err);
+      failPeer(id, 'no-webrtc-here');
+      signal(id, { error: 'no-webrtc' }); // let the other device explain it too
+      return null;
+    }
     const peer = { id, pc, dc: null, state: 'connecting', queue: [], pumping: false, incoming: null, pendingCandidates: [] };
     peers.set(id, peer);
 
     pc.onicecandidate = (e) => { if (e.candidate) signal(id, { candidate: e.candidate.toJSON() }); };
     pc.onconnectionstatechange = () => {
       const s = pc.connectionState;
-      if (s === 'failed') peer.state = 'failed';
-      else if (s === 'disconnected') peer.state = 'connecting';
+      if (s === 'failed') {
+        peer.state = 'failed';
+        failPeer(id, 'blocked');
+      } else if (s === 'disconnected') peer.state = 'connecting';
       renderPeers();
     };
 
@@ -296,6 +387,10 @@
   }
 
   async function handleSignal(from, data) {
+    if (data.error === 'no-webrtc') {
+      failPeer(from, 'no-webrtc-there');
+      return;
+    }
     let peer = peers.get(from);
     if (data.sdp) {
       if (data.sdp.type === 'offer') peer = createPeer(from, false);
@@ -327,6 +422,7 @@
     dc.bufferedAmountLowThreshold = LOW_WATER;
     dc.onopen = () => {
       peer.state = 'connected';
+      peerConnected(peer.id);
       renderPeers();
       // Tell the peer what we hold so it can send what we are missing.
       const ids = [...items.values()].filter((i) => i.complete).map((i) => i.id);
@@ -537,9 +633,10 @@
     }
     for (const [id, name] of knownPeers) {
       const p = peers.get(id);
-      const state = p ? p.state : 'connecting';
-      const label = { connected: 'Connected', failed: 'Connection failed', closed: 'Disconnected', connecting: 'Connecting' }[state];
-      ul.append(el('li', { class: `peer ${state}`, title: label }, name));
+      let state = p ? p.state : 'connecting';
+      if (state !== 'connected' && failures.has(id)) state = 'failed';
+      const label = { connected: 'Connected', failed: 'Can\'t connect', closed: 'Disconnected', connecting: 'Connecting…' }[state];
+      ul.append(el('li', { class: `peer ${state}`, title: label }, name, el('span', { class: 'peer-state' }, label)));
     }
   }
 

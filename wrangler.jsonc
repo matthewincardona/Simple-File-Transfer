@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "drop-tray",
+  "name": "simple-file-transfer",
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
 

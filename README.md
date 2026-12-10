@@ -27,7 +27,9 @@ npx wrangler login
 npm run deploy
 ```
 
-That deploys the Worker, the static pages and both Durable Objects, and prints the `*.workers.dev` URL. To use your own domain, add a custom domain to the `drop-tray` Worker in the Cloudflare dashboard (Workers & Pages → drop-tray → Settings → Domains & Routes).
+That deploys the Worker, the static pages and both Durable Objects, and prints the `*.workers.dev` URL. To use your own domain, add a custom domain to the `simple-file-transfer` Worker in the Cloudflare dashboard (Workers & Pages → simple-file-transfer → Settings → Domains & Routes).
+
+If the repository is connected to Cloudflare Workers Builds, every push to `main` deploys automatically. The `name` in `wrangler.jsonc` must match the Worker's name in the dashboard.
 
 Durable Objects with SQLite storage are available on the Workers Free plan.
 

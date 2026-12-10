@@ -1,0 +1,13 @@
+{
+  "name": "online-file-transfer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Peer-to-peer (WebRTC) browser file, text and image transfer between your devices.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

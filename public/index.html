@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Drop Tray</title>
+  <meta name="description" content="Peer-to-peer transfer of text, images and files between your devices.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- Sign-in -->
+  <main id="login" class="login" hidden>
+    <form id="login-form" class="login-card">
+      <h1>Drop Tray</h1>
+      <p>Send text, images and files between your devices. Nothing is stored on the server.</p>
+      <label for="passphrase">Passphrase</label>
+      <input id="passphrase" name="passphrase" type="password" autocomplete="current-password" required autofocus>
+      <button type="submit" class="btn primary">Sign in</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <!-- App -->
+  <div id="app" hidden>
+    <header class="top band">
+      <h1>Drop Tray</h1>
+      <div class="presence">
+        <label class="me" for="device-name">This device
+          <input id="device-name" type="text" maxlength="40" spellcheck="false">
+        </label>
+        <ul id="peers" class="peers" aria-live="polite"></ul>
+        <button id="logout" class="btn ghost small" type="button">Sign out</button>
+      </div>
+      <div class="switch" role="tablist" aria-label="Screen">
+        <button id="tab-send" class="switch-opt" type="button" role="tab" aria-controls="view-send" data-view="send">Send</button>
+        <button id="tab-items" class="switch-opt" type="button" role="tab" aria-controls="view-items" data-view="items">Shared items <span id="tab-count" class="tab-count"></span></button>
+      </div>
+      <p id="status" class="status" role="status"></p>
+    </header>
+
+    <main class="layout band">
+      <section id="view-send" class="compose" role="tabpanel" aria-labelledby="tab-send">
+        <form id="send-form" class="send-form">
+          <div id="send-grid" class="send-grid" data-mode="none">
+            <div id="field-text" class="field">
+              <label for="text-input">Text</label>
+              <textarea id="text-input" rows="4" placeholder="Type or paste text here"></textarea>
+              <button id="mini-text" class="mini" type="button" aria-label="Expand text">
+                <span class="mini-glyph" aria-hidden="true">Aa</span>
+                <span id="mini-text-sub" class="mini-sub">Type or paste text</span>
+              </button>
+            </div>
+            <div id="field-files" class="field">
+              <span class="field-label" id="files-label">Files</span>
+              <button id="mini-files" class="mini" type="button" aria-label="Expand files">
+                <svg viewBox="0 0 64 48" aria-hidden="true" class="mini-glyph tray">
+                  <path d="M4 28l8-22h40l8 22M4 28h16l4 8h16l4-8h16v14a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+                  <path d="M32 4v18m-7-7 7 7 7-7" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span id="mini-files-sub" class="mini-sub">Add files</span>
+              </button>
+              <div id="dropzone" class="dropzone" tabindex="0" role="group" aria-labelledby="files-label">
+                <div class="drop-empty">
+                  <svg viewBox="0 0 64 48" aria-hidden="true" class="tray">
+                    <path d="M4 28h16l4 8h16l4-8h16v14a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="currentColor" opacity=".18"/>
+                    <path d="M4 28l8-22h40l8 22M4 28h16l4 8h16l4-8h16v14a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
+                    <path d="M32 4v18m-7-7 7 7 7-7" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                  <div class="drop-copy">
+                    <strong>Drop files or paste an image</strong>
+                    <span>Add as many as you like</span>
+                  </div>
+                </div>
+                <ul id="staged" class="staged" aria-label="Files to send"></ul>
+                <label class="btn small" for="file-input" id="choose-label">Choose files</label>
+                <input id="file-input" type="file" multiple hidden>
+              </div>
+            </div>
+          </div>
+          <div class="send-row">
+            <button id="send-btn" type="submit" class="btn primary send-btn" disabled>
+              <svg class="ok-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span id="send-label">Send</span>
+            </button>
+            <span class="hint">Add text or files to send. Ctrl+Enter also sends.</span>
+          </div>
+        </form>
+      </section>
+
+      <section id="view-items" class="items" role="tabpanel" aria-labelledby="tab-items">
+        <div class="items-head">
+          <h2>Shared items <span id="count" class="count"></span></h2>
+          <button id="clear-all" class="btn ghost small" type="button">Delete all</button>
+        </div>
+        <p id="empty" class="empty">Nothing shared yet. Add something on any connected device and it shows up here.</p>
+        <ul id="list" class="list"></ul>
+      </section>
+    </main>
+  </div>
+
+  <div id="drag-overlay" class="drag-overlay" hidden><span>Drop to add</span></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span id="toast-text"></span>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

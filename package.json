@@ -2,12 +2,15 @@
   "name": "online-file-transfer",
   "version": "0.1.0",
   "private": true,
-  "description": "Peer-to-peer (WebRTC) browser file, text and image transfer between your devices.",
-  "main": "server.js",
+  "description": "Peer-to-peer (WebRTC) browser file, text and image transfer between your devices, signaling on Cloudflare Workers.",
   "scripts": {
-    "start": "node server.js"
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.12"
+  },
+  "devDependencies": {
+    "wrangler": "4.172.1"
   }
 }

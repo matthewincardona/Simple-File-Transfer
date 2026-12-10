@@ -28,4 +28,4 @@ yacht yak yarn yearly yellow yeti yodel yogurt yonder
 zebra zen zenith zephyr zero zest zigzag zinc zipper zodiac zone
 `;
 
-module.exports = [...new Set(RAW.split(/\s+/).filter(Boolean))];
+export default [...new Set(RAW.split(/\s+/).filter(Boolean))];

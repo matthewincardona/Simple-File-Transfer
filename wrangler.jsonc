@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "drop-tray",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+
+  // The pages in public/ are served straight from Cloudflare's edge; only /api/* runs the Worker.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+
+  // Room: one per session (holds its devices' WebSockets). Registry: one global instance
+  // (issued passphrases and wrong-passphrase rate limits).
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOMS", "class_name": "Room" },
+      { "name": "REGISTRY", "class_name": "Registry" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Room", "Registry"] }
+  ],
+
+  "observability": { "enabled": true }
+
+  // Optional, for devices on strict networks (set with `wrangler secret put`):
+  //   TURN_KEY_ID, TURN_KEY_API_TOKEN  -> Cloudflare Realtime TURN credentials per session
+  // Or a fixed list as a var: ICE_SERVERS = '[{"urls":"stun:stun.cloudflare.com:3478"}]'
+}

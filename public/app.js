@@ -14,7 +14,7 @@
   const rows = new Map();       // item id -> <li>
   let myId = null;
   let iceServers = [];
-  let events = null;
+  let socket = null;
   let deviceName = localStorage.getItem('ft-name') || defaultName();
 
   function defaultName() {
@@ -155,6 +155,8 @@
 
   $('logout').addEventListener('click', async () => {
     if (items.size && !confirm('Leaving clears the items held in this tab. Continue?')) return;
+    leaving = true;
+    if (socket) socket.close();
     await fetch('/api/leave', { method: 'POST' }).catch(() => {});
     location.reload();
   });
@@ -175,65 +177,75 @@
     renderList();
   }
 
-  // ---------- Signaling (Server-Sent Events in, POST out) ----------
+  // ---------- Signaling: one WebSocket to the session on the server ----------
+  let retryDelay = 1000;
+  let pingTimer = null;
+  let leaving = false;
+
   function connect() {
-    if (events) events.close();
-    events = new EventSource(`/api/events?name=${encodeURIComponent(deviceName)}`);
-    events.addEventListener('welcome', (e) => {
-      const { id, peers: list } = JSON.parse(e.data);
-      for (const pid of [...peers.keys()]) closePeer(pid);
-      knownPeers.clear();
-      myId = id;
-      // The newcomer starts the connection to everyone already online.
-      for (const p of list) {
-        knownPeers.set(p.id, p.name);
-        createPeer(p.id, true);
+    if (socket) { socket.onclose = null; socket.close(); }
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/api/ws?name=${encodeURIComponent(deviceName)}`);
+    socket = ws;
+
+    ws.onopen = () => {
+      retryDelay = 1000;
+      clearInterval(pingTimer);
+      pingTimer = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('ping'); }, 30000);
+    };
+
+    ws.onmessage = (e) => {
+      if (e.data === 'pong') return;
+      let msg;
+      try { msg = JSON.parse(e.data); } catch { return; }
+      if (msg.type === 'welcome') {
+        for (const pid of [...peers.keys()]) closePeer(pid);
+        knownPeers.clear();
+        myId = msg.id;
+        // The newcomer starts the connection to everyone already online.
+        for (const p of msg.peers) {
+          knownPeers.set(p.id, p.name);
+          createPeer(p.id, true);
+        }
+        renderPeers();
+      } else if (msg.type === 'peer-joined') {
+        knownPeers.set(msg.id, msg.name);
+        renderPeers();
+      } else if (msg.type === 'peer-left') {
+        knownPeers.delete(msg.id);
+        closePeer(msg.id);
+        renderPeers();
+      } else if (msg.type === 'peer-renamed') {
+        if (knownPeers.has(msg.id)) knownPeers.set(msg.id, msg.name);
+        renderPeers();
+      } else if (msg.type === 'signal') {
+        inbound = inbound.then(() => handleSignal(msg.from, msg.data)).catch((err) => console.warn('signal error', err));
       }
-      renderPeers();
-    });
-    events.addEventListener('peer-joined', (e) => {
-      const p = JSON.parse(e.data);
-      knownPeers.set(p.id, p.name);
-      renderPeers();
-    });
-    events.addEventListener('peer-left', (e) => {
-      const { id } = JSON.parse(e.data);
-      knownPeers.delete(id);
-      closePeer(id);
-      renderPeers();
-    });
-    events.addEventListener('peer-renamed', (e) => {
-      const p = JSON.parse(e.data);
-      if (knownPeers.has(p.id)) knownPeers.set(p.id, p.name);
-      renderPeers();
-    });
-    events.addEventListener('signal', (e) => {
-      const { from, data } = JSON.parse(e.data);
-      inbound = inbound.then(() => handleSignal(from, data)).catch((err) => console.warn('signal error', err));
-    });
-    events.onerror = async () => {
+    };
+
+    ws.onclose = async () => {
+      clearInterval(pingTimer);
+      if (socket !== ws || leaving) return;
+      // Session gone or signed out: back to the start screen. Otherwise retry with backoff.
       const res = await fetch('/api/me', { cache: 'no-store' }).catch(() => null);
       if (res && res.status === 401) {
-        events.close();
         boot();
-      } else {
-        setStatus('Lost the server connection. Reconnecting…');
+        return;
       }
+      setStatus('Lost the server connection. Reconnecting…');
+      setTimeout(() => { if (socket === ws) connect(); }, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 30000);
     };
   }
 
-  // Outgoing and incoming signals are each processed in order.
-  let outbound = Promise.resolve();
+  function sendSocket(msg) {
+    if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
+  }
+
+  // Incoming signals are processed in order; the socket keeps outgoing ones in order.
   let inbound = Promise.resolve();
   function signal(to, data) {
-    const from = myId;
-    outbound = outbound
-      .then(() => fetch('/api/signal', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from, to, data }),
-      }))
-      .catch(() => {});
+    sendSocket({ type: 'signal', to, data });
   }
 
   // ---------- WebRTC peers ----------
@@ -901,13 +913,7 @@
     deviceName = name;
     e.target.value = name;
     localStorage.setItem('ft-name', name);
-    if (myId) {
-      await fetch('/api/rename', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: myId, name }),
-      }).catch(() => {});
-    }
+    sendSocket({ type: 'rename', name });
   });
 
   // Items live only in open tabs: warn before closing the last copy.

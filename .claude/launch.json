@@ -3,9 +3,9 @@
   "configurations": [
     {
       "name": "drop-tray",
-      "runtimeExecutable": "node",
-      "runtimeArgs": ["server.js"],
-      "port": 8080
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["wrangler", "dev", "--port", "8787"],
+      "port": 8787
     }
   ]
 }

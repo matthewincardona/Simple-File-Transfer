@@ -1,37 +1,60 @@
 # Drop Tray
 
-Browser-based, peer-to-peer transfer of text, images and files between your own devices (for example, your PC and a remote desktop). Content goes directly from browser to browser over WebRTC data channels. The Node server only creates sessions and relays the connection handshake. It never sees, stores or relays the content.
+Browser-based, peer-to-peer transfer of text, images and files between your own devices (for example, your PC and a remote desktop). Content goes directly from browser to browser over WebRTC data channels. Cloudflare Workers handle only sessions and the connection handshake, so content never reaches Cloudflare.
 
-## Run it
+## How it's built
 
-Requires Node 18 or later. There are no dependencies to install.
+- **Pages** (`public/`) are served as Workers static assets.
+- **Worker** (`src/worker.js`) handles `/api/*`: issuing passphrases, starting and joining sessions, and handing each device's WebSocket to its session.
+- **Room** (`src/room.js`) is one Durable Object per session, addressed by a SHA-256 hash of the passphrase. It holds the session's sign-in tokens and relays WebRTC handshake messages between its devices over hibernatable WebSockets, so idle sessions cost nothing. It deletes itself 24 hours after the last device disconnects.
+- **Registry** (`src/registry.js`) is one global Durable Object (SQLite). It tracks passphrases issued for new sessions and counts wrong-passphrase attempts per client IP.
+
+## Run locally
+
+Requires Node 22.12 or later.
 
 ```powershell
-node server.js
+npm install
+npm run dev
 ```
 
-Open the URL it prints on both devices.
+Open http://localhost:8787. `wrangler dev` runs the Worker and both Durable Objects locally.
 
-| Variable       | Default                                     | Purpose                                                        |
-|----------------|---------------------------------------------|----------------------------------------------------------------|
-| `PORT`         | `8080`                                      | HTTP port                                                      |
-| `HOST`         | `0.0.0.0`                                   | Interface to listen on                                         |
-| `TRUST_PROXY`  | off                                         | Set to `1` behind a load balancer or reverse proxy (see below) |
-| `ICE_SERVERS`  | `[{"urls":"stun:stun.l.google.com:19302"}]` | JSON list of WebRTC STUN/TURN servers                          |
+## Deploy to Cloudflare
+
+```powershell
+npx wrangler login
+npm run deploy
+```
+
+That deploys the Worker, the static pages and both Durable Objects, and prints the `*.workers.dev` URL. To use your own domain, add a custom domain to the `drop-tray` Worker in the Cloudflare dashboard (Workers & Pages → drop-tray → Settings → Domains & Routes).
+
+Durable Objects with SQLite storage are available on the Workers Free plan.
+
+### Optional: TURN for strict networks
+
+Devices connect directly whenever they can, using Cloudflare's STUN server. Devices behind strict NATs or corporate firewalls may need a TURN relay to reach each other. To use Cloudflare Realtime TURN, create a TURN key in the dashboard (Realtime → TURN Server), then:
+
+```powershell
+npx wrangler secret put TURN_KEY_ID
+npx wrangler secret put TURN_KEY_API_TOKEN
+```
+
+Each device then gets short-lived TURN credentials when it opens the app. Alternatively, set a fixed list as a variable: `ICE_SERVERS = '[{"urls":"stun:stun.example.com:3478"}]'`.
 
 ## Sessions
 
-1. On the first device, choose **Start a new session**. The server shows a random 3-word passphrase, for example `maple river otter`. Use the regenerate icon for a different one; reloading the page also gives a new one. Press **Start session**.
+1. On the first device, choose **Start a new session**. A random 3-word passphrase appears, for example `maple river otter`. Use the regenerate icon for a different one; reloading the page also gives a new one. Press **Start session**.
 2. On the other device, choose **Join a session** and type the same three words. Case and separators don't matter: `Maple-River-Otter` works.
-3. The passphrase stays visible in the header, with a copy icon, so more devices can join later. **Leave session** returns to the start screen.
+3. The passphrase stays in the header, with a copy icon, so more devices can join later. **Leave session** returns to the start screen.
 
-How it works on the server:
+Security details:
 
 - Each session is isolated: devices only see and connect to devices in the same session.
-- New sessions can only use a passphrase the server generated and issued within the last hour, so nobody can create a session with a guessable phrase of their own.
-- Wrong passphrases are rate limited to 10 attempts per IP address per 15 minutes.
-- A session is removed 24 hours after the last device disconnects. Sessions live in server memory, so restarting the server ends all of them, but items already in open tabs are unaffected.
-- Passphrases are 3 words from a list of 886 (about 29 bits). That's fine for short-lived sessions with rate limiting. For more strength, raise `PASSPHRASE_WORDS` in `server.js` to 4.
+- New sessions can only use a passphrase the server generated within the last hour, so nobody can create a session with a guessable phrase of their own.
+- Wrong passphrases are limited to 10 per client IP (`CF-Connecting-IP`) per 15 minutes.
+- Passphrases are 3 words from a list of 886 (about 29 bits). That's fine for short-lived sessions with rate limiting. For more, raise `PASSPHRASE_WORDS` in `src/registry.js` to 4.
+- The sign-in cookie is HttpOnly, SameSite=Strict, and Secure over HTTPS. Sign-in lasts 7 days, or until the session is deleted.
 
 ## Using it
 
@@ -49,18 +72,12 @@ How it works on the server:
 - Items are removed from every tab 24 hours after they were created.
 - **If every tab holding an item is closed, the item is gone.** The page warns you before you close a tab that has items and no connected peers.
 
-## Deploying to the cloud
-
-- Put it behind HTTPS (most hosts' load balancers do this). Then set `TRUST_PROXY=1` so rate limiting uses the real client IP from `X-Forwarded-For`, and the session cookie is marked `Secure`.
-- Only enable `TRUST_PROXY` when a proxy you control sits in front. Otherwise, clients can forge the header to dodge rate limiting.
-- Run a single instance: sessions are held in memory, so multiple instances wouldn't share them.
-- The proxy must not buffer Server-Sent Events (`/api/events`). The server sends `X-Accel-Buffering: no` for nginx.
-- Devices on different networks may need a TURN server to connect, for example:
-  `$env:ICE_SERVERS='[{"urls":"turn:turn.example.com:3478","username":"u","credential":"p"}]'`
-
 ## Files
 
-- `server.js`: static files, session create/join with an HttpOnly cookie and rate limiting, and SSE plus POST signaling scoped to each session.
-- `words.js`: the passphrase word list.
-- `public/app.js`: start screen, WebRTC mesh, chunked transfer with backpressure, sync, expiry, and UI.
-- `public/index.html`, `public/style.css`: the pages.
+- `wrangler.jsonc`: Worker, static assets and Durable Object configuration.
+- `src/worker.js`: API routes, cookies, ICE/TURN configuration.
+- `src/room.js`: the per-session Durable Object (tokens, WebSocket signaling, idle cleanup).
+- `src/registry.js`: the global Durable Object (issued passphrases, rate limits).
+- `src/words.js`: the passphrase word list.
+- `src/util.js`: shared helpers.
+- `public/`: the pages (`index.html`, `style.css`, `app.js`) and `_headers` for security headers.

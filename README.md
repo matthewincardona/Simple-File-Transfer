@@ -6,7 +6,7 @@ Browser-based, peer-to-peer transfer of text, images and files between your own 
 
 - **Pages** (`public/`) are served as Workers static assets.
 - **Worker** (`src/worker.js`) handles `/api/*`: issuing passphrases, starting and joining sessions, and handing each device's WebSocket to its session.
-- **Room** (`src/room.js`) is one Durable Object per session, addressed by a SHA-256 hash of the passphrase. It holds the session's sign-in tokens and relays WebRTC handshake messages between its devices over hibernatable WebSockets, so idle sessions cost nothing. It deletes itself 24 hours after the last device disconnects.
+- **Room** (`src/room.js`) is one Durable Object per session, addressed by a SHA-256 hash of the passphrase. It holds the session's sign-in tokens and relays WebRTC handshake messages between its devices over hibernatable WebSockets, so idle sessions cost nothing. It deletes itself 24 hours after the last device disconnects. Some company networks open a WebSocket but hold back its messages, or block it; a page that gets no greeting within 10 seconds (or whose WebSocket fails twice) switches to HTTP long-polling (`/api/poll`), and devices on either kind of connection see each other.
 - **Registry** (`src/registry.js`) is one global Durable Object (SQLite). It tracks passphrases issued for new sessions and counts wrong-passphrase attempts per client IP.
 
 ## Run locally

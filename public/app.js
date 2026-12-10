@@ -177,6 +177,10 @@
     if (items.size && !confirm('Leaving clears the items held in this tab. Continue?')) return;
     leaving = true;
     if (socket) socket.close();
+    if (transport === 'http' && httpId) {
+      await fetch('/api/poll/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: httpId, msg: { type: 'leave' } }) }).catch(() => {});
+    }
+    sessionStorage.removeItem('ft-transport');
     await fetch('/api/leave', { method: 'POST' }).catch(() => {});
     location.reload();
   });
@@ -197,12 +201,17 @@
     renderList();
   }
 
-  // ---------- Signaling: one WebSocket to the session on the server ----------
+  // ---------- Signaling: a connection to the session on the server ----------
+  // A WebSocket normally. Some company networks open the WebSocket but hold back its messages, or
+  // block it outright; then the page switches to HTTP long-polling, which those networks pass.
   let retryDelay = 1000;
   let pingTimer = null;
   let leaving = false;
+  let transport = sessionStorage.getItem('ft-transport') === 'http' ? 'http' : 'ws';
+  let wsFailures = 0; // WebSockets in a row that closed without ever working
 
   function connect() {
+    if (transport === 'http') return connectHttp();
     if (socket) { socket.onclose = null; socket.close(); }
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/api/ws?name=${encodeURIComponent(deviceName)}`);
@@ -212,15 +221,14 @@
     let welcomeTimer = null;
 
     ws.onopen = () => {
-      retryDelay = 1000;
       clearInterval(pingTimer);
       pingTimer = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('ping'); }, 30000);
-      // The server greets every connection at once. Silence means something in between
-      // (often a company proxy) is holding back WebSocket messages.
+      // The server greets every connection at once. Silence means something in between is
+      // holding back WebSocket messages: switch to HTTP.
       welcomeTimer = setTimeout(() => {
         if (welcomed || socket !== ws) return;
-        setNotice('no-messages', 'Connected to the server, but no messages are getting through, so this device can\'t see the others. A company proxy or firewall is probably blocking WebSocket traffic. Retrying…');
-        ws.close();
+        console.warn('No messages over the WebSocket; switching to HTTP');
+        useHttp();
       }, WELCOME_TIMEOUT_MS);
     };
 
@@ -230,55 +238,141 @@
       try { msg = JSON.parse(e.data); } catch { return; }
       if (msg.type === 'welcome') {
         welcomed = true;
+        wsFailures = 0;
+        retryDelay = 1000;
         clearTimeout(welcomeTimer);
-        clearNotice('no-messages');
-        for (const pid of [...peers.keys()]) closePeer(pid);
-        knownPeers.clear();
-        failures.clear();
-        myId = msg.id;
-        for (const p of msg.peers) knownPeers.set(p.id, p.name);
-        renderPeers(); // show the devices before trying to connect, so a failure can't hide them
-        // The newcomer starts the connection to everyone already online.
-        for (const p of msg.peers) {
-          watchPeer(p.id);
-          createPeer(p.id, true);
-        }
-      } else if (msg.type === 'peer-joined') {
-        knownPeers.set(msg.id, msg.name);
-        watchPeer(msg.id);
-        renderPeers();
-      } else if (msg.type === 'peer-left') {
-        knownPeers.delete(msg.id);
-        failures.delete(msg.id);
-        closePeer(msg.id);
-        refreshNotice();
-        renderPeers();
-      } else if (msg.type === 'peer-renamed') {
-        if (knownPeers.has(msg.id)) knownPeers.set(msg.id, msg.name);
-        renderPeers();
-      } else if (msg.type === 'signal') {
-        inbound = inbound.then(() => handleSignal(msg.from, msg.data)).catch((err) => console.warn('signal error', err));
       }
+      onServerMessage(msg);
     };
 
     ws.onclose = async () => {
       clearInterval(pingTimer);
       clearTimeout(welcomeTimer);
       if (socket !== ws || leaving) return;
-      // Session gone or signed out: back to the start screen. Otherwise retry with backoff.
-      const res = await fetch('/api/me', { cache: 'no-store' }).catch(() => null);
-      if (res && res.status === 401) {
-        boot();
+      if (!welcomed && ++wsFailures >= 2) {
+        console.warn('WebSocket keeps failing; switching to HTTP');
+        useHttp();
         return;
       }
+      // Session gone or signed out: back to the start screen. Otherwise retry with backoff.
+      if (await signedOut()) return;
       setStatus('Lost the server connection. Reconnecting…');
       setTimeout(() => { if (socket === ws) connect(); }, retryDelay);
       retryDelay = Math.min(retryDelay * 2, 30000);
     };
   }
 
+  async function signedOut() {
+    const res = await fetch('/api/me', { cache: 'no-store' }).catch(() => null);
+    if (res && res.status === 401) {
+      boot();
+      return true;
+    }
+    return false;
+  }
+
+  function useHttp() {
+    transport = 'http';
+    sessionStorage.setItem('ft-transport', 'http'); // stay on HTTP after a reload of this tab
+    if (socket) { socket.onclose = null; socket.close(); socket = null; }
+    clearInterval(pingTimer);
+    connectHttp();
+  }
+
+  // ---------- HTTP long-polling ----------
+  let httpId = null;
+  let httpRun = 0;
+  let outbound = Promise.resolve();
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  async function connectHttp() {
+    const run = ++httpRun;
+    httpId = null;
+    let delay = 1000;
+    while (run === httpRun && !leaving) {
+      const res = await fetch('/api/poll/join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: deviceName }),
+      }).catch(() => null);
+      if (res && res.status === 401) { boot(); return; }
+      if (res && res.ok) { httpId = (await res.json()).id; break; }
+      setStatus('Lost the server connection. Reconnecting…');
+      await wait(delay);
+      delay = Math.min(delay * 2, 30000);
+    }
+    delay = 1000;
+    while (run === httpRun && !leaving && httpId) {
+      const res = await fetch(`/api/poll?id=${encodeURIComponent(httpId)}`, { cache: 'no-store' }).catch(() => null);
+      if (run !== httpRun || leaving) return;
+      if (res && res.ok) {
+        delay = 1000;
+        const { messages } = await res.json().catch(() => ({ messages: [] }));
+        for (const msg of messages || []) onServerMessage(msg);
+        continue;
+      }
+      if (res && res.status === 401) { boot(); return; }
+      if (res && res.status === 410) { connectHttp(); return; } // the server forgot this device: join again
+      setStatus('Lost the server connection. Reconnecting…');
+      await wait(delay);
+      delay = Math.min(delay * 2, 30000);
+    }
+  }
+
+  // Sent one at a time, in order: a peer must get an offer before its connection details.
+  function sendHttp(msg) {
+    const id = httpId;
+    if (!id) return;
+    outbound = outbound.then(() => fetch('/api/poll/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, msg }),
+    })).catch(() => {});
+  }
+
+  // Leaving the page: tell the server now rather than waiting for the poll to time out.
+  addEventListener('pagehide', () => {
+    if (transport === 'http' && httpId) {
+      navigator.sendBeacon('/api/poll/send', new Blob([JSON.stringify({ id: httpId, msg: { type: 'leave' } })], { type: 'application/json' }));
+    }
+  });
+
+  // ---------- Messages from the server, whichever way they arrive ----------
+  function onServerMessage(msg) {
+    if (msg.type === 'welcome') {
+      clearNotice('no-messages');
+      for (const pid of [...peers.keys()]) closePeer(pid);
+      knownPeers.clear();
+      failures.clear();
+      myId = msg.id;
+      for (const p of msg.peers) knownPeers.set(p.id, p.name);
+      renderPeers(); // show the devices before trying to connect, so a failure can't hide them
+      // The newcomer starts the connection to everyone already online.
+      for (const p of msg.peers) {
+        watchPeer(p.id);
+        createPeer(p.id, true);
+      }
+    } else if (msg.type === 'peer-joined') {
+      knownPeers.set(msg.id, msg.name);
+      watchPeer(msg.id);
+      renderPeers();
+    } else if (msg.type === 'peer-left') {
+      knownPeers.delete(msg.id);
+      failures.delete(msg.id);
+      closePeer(msg.id);
+      refreshNotice();
+      renderPeers();
+    } else if (msg.type === 'peer-renamed') {
+      if (knownPeers.has(msg.id)) knownPeers.set(msg.id, msg.name);
+      renderPeers();
+    } else if (msg.type === 'signal') {
+      inbound = inbound.then(() => handleSignal(msg.from, msg.data)).catch((err) => console.warn('signal error', err));
+    }
+  }
+
   function sendSocket(msg) {
-    if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
+    if (transport === 'http') sendHttp(msg);
+    else if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
   }
 
   // Incoming signals are processed in order; the socket keeps outgoing ones in order.

@@ -74,8 +74,10 @@ async function api(request, env, url) {
     return json({ ok: true, passphrase, iceServers: await iceServers(env) });
   }
 
-  // The device's live connection to its session: handed to the session's Durable Object.
-  if (method === 'GET' && pathname === '/api/ws') {
+  // The device's live connection to its session: handed to the session's Durable Object. A WebSocket,
+  // or HTTP long-polling (/api/poll, /api/poll/join, /api/poll/send) where WebSockets are held back.
+  const isPoll = pathname === '/api/poll' || pathname === '/api/poll/join' || pathname === '/api/poll/send';
+  if ((method === 'GET' && pathname === '/api/ws') || (isPoll && (method === 'POST' || (method === 'GET' && pathname === '/api/poll')))) {
     const forward = new Request(request);
     forward.headers.set('X-Session-Token', session.token);
     return room(session.key).fetch(forward);

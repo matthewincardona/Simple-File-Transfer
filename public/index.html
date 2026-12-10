@@ -20,28 +20,15 @@
 
       <div class="choices" id="step-choose">
         <button id="choose-new" class="choice" type="button">
-          <strong>Start a new session</strong>
+          <strong id="choose-new-title">Start a new session</strong>
           <span>Get a passphrase to share with your other device</span>
         </button>
         <button id="choose-join" class="choice" type="button">
           <strong>Join a session</strong>
           <span>Enter the passphrase shown on your other device</span>
         </button>
+        <p id="new-error" class="error choose-error" role="alert"></p>
       </div>
-
-      <form id="new-form" class="step" hidden>
-        <span class="step-label" id="new-pass-label">Your session passphrase</span>
-        <div class="pass-row">
-          <output id="new-pass" class="pass" aria-labelledby="new-pass-label" aria-live="polite">…</output>
-          <button id="regen" class="icon-btn" type="button" aria-label="Generate a different passphrase" title="Generate a different passphrase">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.3-4.9M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9M20 20v-4h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
-        </div>
-        <p class="note">You'll enter these words on your other device to join.</p>
-        <button id="start-btn" type="submit" class="btn primary big" disabled>Start session</button>
-        <p id="new-error" class="error" role="alert"></p>
-        <button class="back" type="button" data-back>Back</button>
-      </form>
 
       <form id="join-form" class="step" hidden>
         <label for="join-pass" class="step-label">Passphrase</label>
@@ -136,6 +123,17 @@
         <ul id="list" class="list"></ul>
       </section>
     </main>
+  </div>
+
+  <!-- Shown for a few seconds right after starting a session -->
+  <div id="pass-pop" class="pass-pop" hidden>
+    <div class="pass-pop-card" role="dialog" aria-labelledby="pass-pop-title" aria-describedby="pass-pop-note">
+      <p id="pass-pop-title" class="pass-pop-title">Session started. Your passphrase:</p>
+      <p id="pass-pop-words" class="pass"></p>
+      <p id="pass-pop-note" class="note">Enter these words on your other device to join. They also stay in the header.</p>
+      <button id="pass-pop-close" class="btn small" type="button">Got it</button>
+      <div class="pass-timer" aria-hidden="true"><i id="pass-timer-bar"></i></div>
+    </div>
   </div>
 
   <div id="drag-overlay" class="drag-overlay" hidden><span>Drop to add</span></div>

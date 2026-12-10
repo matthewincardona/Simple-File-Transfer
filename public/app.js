@@ -81,37 +81,65 @@
       $('app').hidden = true;
       $('login').hidden = false;
       setStep('choose');
-      newPassphrase(); // a fresh one on every page load
     }
   }
 
   function setStep(step) {
     $('login').dataset.step = step;
     $('step-choose').hidden = step !== 'choose';
-    $('new-form').hidden = step !== 'new';
     $('join-form').hidden = step !== 'join';
     $('new-error').textContent = '';
     $('join-error').textContent = '';
     if (step === 'join') $('join-pass').focus();
-    if (step === 'new') $('start-btn').focus();
     if (step === 'choose') $('choose-new').focus();
   }
 
-  async function newPassphrase() {
-    const btn = $('regen');
-    btn.classList.remove('spin');
-    void btn.offsetWidth;
-    btn.classList.add('spin');
-    $('start-btn').disabled = true;
-    const res = await fetch('/api/passphrase', { cache: 'no-store' }).catch(() => null);
-    if (res && res.ok) {
-      $('new-pass').textContent = (await res.json()).passphrase;
-      $('start-btn').disabled = false;
-    } else {
-      $('new-pass').textContent = '…';
-      $('new-error').textContent = 'Could not reach the server. Try again.';
+  // One click: get a passphrase, start the session, open the app, then show the passphrase.
+  async function startNewSession() {
+    const btn = $('choose-new');
+    btn.disabled = true;
+    $('choose-join').disabled = true;
+    $('choose-new-title').textContent = 'Starting…';
+    $('new-error').textContent = '';
+    let ok = false;
+    for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+      const res = await fetch('/api/passphrase', { cache: 'no-store' }).catch(() => null);
+      if (!res || !res.ok) {
+        $('new-error').textContent = 'Could not reach the server. Try again.';
+        break;
+      }
+      ok = await enterSession('create', (await res.json()).passphrase, $('new-error'));
     }
+    if (ok) {
+      await boot();
+      showPassPopup(sessionPassphrase);
+    }
+    btn.disabled = false;
+    $('choose-join').disabled = false;
+    $('choose-new-title').textContent = 'Start a new session';
   }
+
+  // ---------- Passphrase popup with a countdown bar ----------
+  const POPUP_MS = 8000;
+  function showPassPopup(passphrase) {
+    const pop = $('pass-pop');
+    $('pass-pop-words').textContent = passphrase;
+    const bar = $('pass-timer-bar');
+    bar.style.animationDuration = `${POPUP_MS}ms`;
+    bar.classList.remove('run');
+    pop.hidden = false;
+    void bar.offsetWidth; // restart the countdown animation
+    bar.classList.add('run');
+    $('pass-pop-close').focus();
+  }
+  function hidePassPopup() {
+    $('pass-pop').hidden = true;
+    $('pass-timer-bar').classList.remove('run');
+  }
+  $('pass-timer-bar').addEventListener('animationend', hidePassPopup);
+  $('pass-pop-close').addEventListener('click', hidePassPopup);
+  $('pass-pop').addEventListener('click', (e) => { if (e.target === e.currentTarget) hidePassPopup(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('pass-pop').hidden) hidePassPopup(); });
 
   async function enterSession(mode, passphrase, errorEl) {
     errorEl.textContent = '';
@@ -126,17 +154,9 @@
     return false;
   }
 
-  $('choose-new').addEventListener('click', () => setStep('new'));
+  $('choose-new').addEventListener('click', startNewSession);
   $('choose-join').addEventListener('click', () => setStep('join'));
   for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', () => setStep('choose'));
-  $('regen').addEventListener('click', () => { $('new-error').textContent = ''; newPassphrase(); });
-
-  $('new-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    $('start-btn').disabled = true;
-    if (await enterSession('create', $('new-pass').textContent, $('new-error'))) boot();
-    else newPassphrase(); // it expired or was taken: offer a fresh one
-  });
 
   $('join-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -369,7 +389,7 @@
       const item = { ...m, complete: false };
       items.set(item.id, item);
       peer.incoming = { item, chunks: [], received: 0 };
-      renderItem(item, true);
+      renderItem(item);
       renderList();
     } else if (msg.t === 'end') {
       const inc = peer.incoming;
@@ -380,7 +400,7 @@
       item.blob = new Blob(inc.chunks, { type: item.mime || 'application/octet-stream' });
       const finish = () => {
         item.complete = true;
-        renderItem(item, true);
+        renderItem(item);
         setStatus(`Received “${item.name}” from ${item.origin}`);
       };
       if (item.kind === 'text') {
@@ -458,7 +478,7 @@
     const item = { id: uid(), createdAt: now, expiresAt: now + TTL, origin: deviceName, complete: true, ...partial };
     if (item.kind !== 'text') item.url = URL.createObjectURL(item.blob);
     items.set(item.id, item);
-    renderItem(item, true);
+    renderItem(item);
     renderList();
     const open = [...peers.values()].filter((p) => p.dc && p.dc.readyState === 'open');
     for (const p of open) enqueue(p, item);
@@ -554,6 +574,7 @@
     }
     localStorage.setItem('ft-view', view);
     if (location.hash !== `#${view}`) history.replaceState(null, '', `#${view}`);
+    if (view === 'send') requestAnimationFrame(fitExpanded);
   }
   for (const v of VIEWS) {
     $(`tab-${v}`).addEventListener('click', () => { if (location.hash !== `#${v}`) location.hash = v; else showView(v); });
@@ -575,9 +596,9 @@
     return el('div', { class: 'thumb', 'aria-hidden': 'true' }, ext);
   }
 
-  function renderItem(item, fresh = false) {
+  function renderItem(item) {
     const old = rows.get(item.id);
-    const li = el('li', { class: `item${fresh ? ' fresh' : ''}` });
+    const li = el('li', { class: 'item' });
     const meta = el('div', { class: 'meta' },
       el('span', {}, item.kind === 'text' ? `${item.text ? item.text.length : 0} characters` : formatSize(item.size)),
       el('span', {}, `from ${item.origin}`),
@@ -692,7 +713,22 @@
     $('send-grid').dataset.mode = mode;
     $('field-text').classList.toggle('min', mode === 'files');
     $('field-files').classList.toggle('min', mode === 'text');
+    requestAnimationFrame(fitExpanded);
   }
+
+  // Size the expanded panel so the Send button and its hint stay inside the window.
+  const FIT_MIN = 220, FIT_MAX = 720, FIT_MARGIN = 20;
+  function fitExpanded() {
+    const mode = $('send-grid').dataset.mode;
+    if (mode === 'none' || $('view-send').hidden) return;
+    const form = $('send-form');
+    const big = mode === 'text' ? textInput : $('dropzone');
+    const rect = form.getBoundingClientRect();
+    const rest = rect.height - big.getBoundingClientRect().height; // labels, bar, Send row, hint
+    const avail = innerHeight - (rect.top + scrollY) - rest - FIT_MARGIN;
+    form.style.setProperty('--big', `${Math.round(Math.max(FIT_MIN, Math.min(FIT_MAX, avail)))}px`);
+  }
+  window.addEventListener('resize', () => requestAnimationFrame(fitExpanded));
   function updateMinis() {
     const text = textInput.value.trim();
     $('mini-text-sub').textContent = text

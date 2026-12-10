@@ -46,7 +46,7 @@ Each device then gets short-lived TURN credentials when it opens the app. Altern
 
 ## Sessions
 
-1. On the first device, choose **Start a new session**. A random 3-word passphrase appears, for example `maple river otter`. Use the regenerate icon for a different one; reloading the page also gives a new one. Press **Start session**.
+1. On the first device, choose **Start a new session**. The session starts right away, and its random 3-word passphrase (for example `maple river otter`) pops up for 8 seconds, with a bar counting down. Close it early with **Got it**, Escape, or a click outside it.
 2. On the other device, choose **Join a session** and type the same three words. Case and separators don't matter: `Maple-River-Otter` works.
 3. The passphrase stays in the header, with a copy icon, so more devices can join later. **Leave session** returns to the start screen.
 

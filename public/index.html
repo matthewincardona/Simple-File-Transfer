@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Drop Tray</title>
-  <meta name="description" content="Peer-to-peer transfer of text, images and files between your devices.">
+  <meta name="description" content="Share text, images and files between your devices. Items are deleted after 24 hours.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#ffd84a">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -12,53 +12,19 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <!-- Start: new session or join one -->
-  <main id="login" class="login" data-step="choose" hidden>
-    <div class="login-card">
-      <h1>Drop Tray</h1>
-      <p class="lede">Send text, images and files between your devices. Nothing is stored on the server.</p>
-
-      <div class="choices" id="step-choose">
-        <button id="choose-new" class="choice" type="button">
-          <strong id="choose-new-title">Start a new session</strong>
-          <span>Get a passphrase to share with your other device</span>
-        </button>
-        <button id="choose-join" class="choice" type="button">
-          <strong>Join a session</strong>
-          <span>Enter the passphrase shown on your other device</span>
-        </button>
-        <p id="new-error" class="error choose-error" role="alert"></p>
-      </div>
-
-      <form id="join-form" class="step" hidden>
-        <label for="join-pass" class="step-label">Passphrase</label>
-        <input id="join-pass" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="e.g. maple river otter" required>
-        <button type="submit" class="btn primary big">Join session</button>
-        <p id="join-error" class="error" role="alert"></p>
-        <button class="back" type="button" data-back>Back</button>
-      </form>
-    </div>
-  </main>
-
   <!-- App -->
-  <div id="app" hidden>
+  <div id="app">
     <header class="top band">
       <h1>Drop Tray</h1>
       <div class="presence">
         <label class="me" for="device-name">This device
           <input id="device-name" type="text" maxlength="40" spellcheck="false">
         </label>
-        <ul id="peers" class="peers" aria-live="polite"></ul>
-        <button id="logout" class="btn ghost small" type="button">Leave session</button>
+        <p id="account" class="account" hidden>
+          <span id="account-email"></span>
+          <a class="btn ghost small" href="/cdn-cgi/access/logout">Sign out</a>
+        </p>
       </div>
-      <button id="copy-pass" class="session-pass" type="button" title="Copy passphrase">
-        <span class="session-label">Session</span>
-        <span id="session-pass" class="session-words"></span>
-        <span class="copy-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="2"/></svg>
-        </span>
-        <span class="visually-hidden">(copy)</span>
-      </button>
       <div class="switch" role="tablist" aria-label="Screen">
         <button id="tab-send" class="switch-opt" type="button" role="tab" aria-controls="view-send" data-view="send">Send</button>
         <button id="tab-items" class="switch-opt" type="button" role="tab" aria-controls="view-items" data-view="items">Shared items <span id="tab-count" class="tab-count"></span></button>
@@ -121,21 +87,10 @@
           <h2>Shared items <span id="count" class="count"></span></h2>
           <button id="clear-all" class="btn ghost small" type="button">Delete all</button>
         </div>
-        <p id="empty" class="empty">Nothing shared yet. Add something on any connected device and it shows up here.</p>
+        <p id="empty" class="empty">Nothing shared yet. Anything you send shows up here on all your devices for 24 hours.</p>
         <ul id="list" class="list"></ul>
       </section>
     </main>
-  </div>
-
-  <!-- Shown for a few seconds right after starting a session -->
-  <div id="pass-pop" class="pass-pop" hidden>
-    <div class="pass-pop-card" role="dialog" aria-labelledby="pass-pop-title" aria-describedby="pass-pop-note">
-      <p id="pass-pop-title" class="pass-pop-title">Session started. Your passphrase:</p>
-      <p id="pass-pop-words" class="pass"></p>
-      <p id="pass-pop-note" class="note">Enter these words on your other device to join. They also stay in the header.</p>
-      <button id="pass-pop-close" class="btn small" type="button">Got it</button>
-      <div class="pass-timer" aria-hidden="true"><i id="pass-timer-bar"></i></div>
-    </div>
   </div>
 
   <div id="drag-overlay" class="drag-overlay" hidden><span>Drop to add</span></div>

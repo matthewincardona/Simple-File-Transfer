@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "simple-file-transfer",
+  // A separate Worker from the peer-to-peer version on main, so both can run side by side.
+  "name": "simple-file-transfer-r2",
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
 
@@ -11,21 +12,25 @@
     "run_worker_first": ["/api/*"]
   },
 
-  // Room: one per session (holds its devices' WebSockets). Registry: one global instance
-  // (issued passphrases and wrong-passphrase rate limits).
+  // Item content. Create the bucket once: npx wrangler r2 bucket create drop-tray-items
+  "r2_buckets": [
+    { "binding": "BUCKET", "bucket_name": "drop-tray-items" }
+  ],
+
+  // Hub: one instance holding the item list, pushing changes to open pages and deleting old items.
   "durable_objects": {
     "bindings": [
-      { "name": "ROOMS", "class_name": "Room" },
-      { "name": "REGISTRY", "class_name": "Registry" }
+      { "name": "HUB", "class_name": "Hub" }
     ]
   },
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["Room", "Registry"] }
+    { "tag": "v1", "new_sqlite_classes": ["Hub"] }
   ],
 
   "observability": { "enabled": true }
 
-  // Optional, for devices on strict networks (set with `wrangler secret put`):
-  //   TURN_KEY_ID, TURN_KEY_API_TOKEN  -> Cloudflare Realtime TURN credentials per session
-  // Or a fixed list as a var: ICE_SERVERS = '[{"urls":"stun:stun.cloudflare.com:3478"}]'
+  // Required when deployed (the API refuses requests without them; local dev doesn't need them).
+  // Set in the dashboard or with `wrangler secret put`:
+  //   ACCESS_TEAM_DOMAIN  e.g. "yourteam.cloudflareaccess.com"
+  //   ACCESS_AUD          the Application Audience (AUD) tag of your Access application
 }

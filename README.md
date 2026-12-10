@@ -1,13 +1,15 @@
-# Drop Tray
+# Drop Tray (storage version)
 
-Browser-based, peer-to-peer transfer of text, images and files between your own devices (for example, your PC and a remote desktop). Content goes directly from browser to browser over WebRTC data channels. Cloudflare Workers handle only sessions and the connection handshake, so content never reaches Cloudflare.
+Share text, images and files between your own devices (for example, your PC and a remote desktop). Everything goes through one always-available shared space: items are uploaded to Cloudflare R2, show up on every open page within a second, and are deleted 24 hours after they were added. Cloudflare Access controls who can get in.
+
+This is the `r2-storage` branch. The `main` branch has the peer-to-peer (WebRTC) version, which stores nothing but needs a direct connection between devices.
 
 ## How it's built
 
 - **Pages** (`public/`) are served as Workers static assets.
-- **Worker** (`src/worker.js`) handles `/api/*`: issuing passphrases, starting and joining sessions, and handing each device's WebSocket to its session.
-- **Room** (`src/room.js`) is one Durable Object per session, addressed by a SHA-256 hash of the passphrase. It holds the session's sign-in tokens and relays WebRTC handshake messages between its devices over hibernatable WebSockets, so idle sessions cost nothing. It deletes itself 24 hours after the last device disconnects. Some company networks open a WebSocket but hold back its messages, or block it; a page that gets no greeting within 10 seconds (or whose WebSocket fails twice) switches to HTTP long-polling (`/api/poll`), and devices on either kind of connection see each other.
-- **Registry** (`src/registry.js`) is one global Durable Object (SQLite). It tracks passphrases issued for new sessions and counts wrong-passphrase attempts per client IP.
+- **Worker** (`src/worker.js`) handles `/api/*`: listing, uploading, downloading and deleting items. It checks the Cloudflare Access token on every API request (`src/access.js`).
+- **R2 bucket** `drop-tray-items` holds each item's content under `items/<id>`.
+- **Hub** (`src/hub.js`) is one Durable Object (SQLite) holding the item list. Open pages ask it for changes with HTTP long-polling: a request waits up to 25 seconds and returns as soon as something changes. That works on networks that hold back WebSocket traffic. It sets an alarm for when the oldest item turns 24 hours old and then deletes expired items from R2 and the list, along with any stray content in the bucket older than 24 hours.
 
 ## Run locally
 
@@ -18,68 +20,62 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:8787. `wrangler dev` runs the Worker and both Durable Objects locally.
+Open http://localhost:8787. `wrangler dev` simulates R2 and the Durable Object locally, and skips the Access check on localhost.
 
 ## Deploy to Cloudflare
 
-```powershell
-npx wrangler login
-npm run deploy
-```
+1. Sign in and create the bucket (once):
 
-That deploys the Worker, the static pages and both Durable Objects, and prints the `*.workers.dev` URL. To use your own domain, add a custom domain to the `simple-file-transfer` Worker in the Cloudflare dashboard (Workers & Pages → simple-file-transfer → Settings → Domains & Routes).
+   ```powershell
+   npx wrangler login
+   ```
 
-If the repository is connected to Cloudflare Workers Builds, every push to `main` deploys automatically. The `name` in `wrangler.jsonc` must match the Worker's name in the dashboard.
+   ```powershell
+   npx wrangler r2 bucket create drop-tray-items
+   ```
 
-Durable Objects with SQLite storage are available on the Workers Free plan.
+2. Deploy. This creates a Worker named `simple-file-transfer-r2`, separate from the peer-to-peer one, and prints its `*.workers.dev` URL:
 
-### Optional: TURN for strict networks
+   ```powershell
+   npm run deploy
+   ```
 
-Devices connect directly whenever they can, using Cloudflare's STUN server. Devices behind strict NATs or corporate firewalls may need a TURN relay to reach each other. To use Cloudflare Realtime TURN, create a TURN key in the dashboard (Realtime → TURN Server), then:
+3. Set up Cloudflare Access (Zero Trust → Access → Applications → Add a self-hosted application) for the hostname you'll use, with a policy allowing only you. Then turn on Access for the `workers.dev` address too, or turn that address off (Workers & Pages → simple-file-transfer-r2 → Settings → Domains & Routes), so it can't be used to get around Access.
 
-```powershell
-npx wrangler secret put TURN_KEY_ID
-npx wrangler secret put TURN_KEY_API_TOKEN
-```
+4. Tell the Worker how to check Access tokens. From the Access application's overview, copy the **Application Audience (AUD) tag**; your team domain is shown under Zero Trust → Settings (for example `yourteam.cloudflareaccess.com`). Then:
 
-Each device then gets short-lived TURN credentials when it opens the app. Alternatively, set a fixed list as a variable: `ICE_SERVERS = '[{"urls":"stun:stun.example.com:3478"}]'`.
+   ```powershell
+   npx wrangler secret put ACCESS_TEAM_DOMAIN
+   ```
 
-## Sessions
+   ```powershell
+   npx wrangler secret put ACCESS_AUD
+   ```
 
-1. On the first device, choose **Start a new session**. The session starts right away, and its random 3-word passphrase (for example `maple river otter`) pops up for 8 seconds, with a bar counting down. Close it early with **Got it**, Escape, or a click outside it.
-2. On the other device, choose **Join a session** and type the same three words. Case and separators don't matter: `Maple-River-Otter` works.
-3. The passphrase stays in the header, with a copy icon, so more devices can join later. **Leave session** returns to the start screen.
+Until both are set, the deployed API refuses every request ("This site is not set up yet"), so nothing is exposed while you set up Access.
 
-Security details:
-
-- Each session is isolated: devices only see and connect to devices in the same session.
-- New sessions can only use a passphrase the server generated within the last hour, so nobody can create a session with a guessable phrase of their own.
-- Wrong passphrases are limited to 10 per client IP (`CF-Connecting-IP`) per 15 minutes.
-- Passphrases are 3 words from a list of 886 (about 29 bits). That's fine for short-lived sessions with rate limiting. For more, raise `PASSPHRASE_WORDS` in `src/registry.js` to 4.
-- The sign-in cookie is HttpOnly, SameSite=Strict, and Secure over HTTPS. Sign-in lasts 7 days, or until the session is deleted.
+Optionally, add a lifecycle rule to the bucket that deletes objects after 1 day (R2 → drop-tray-items → Settings → Object lifecycle rules) as a second safety net. The Hub already deletes items on time.
 
 ## Using it
 
 - **Text** and **Files** start small, side by side. Whichever gets content expands, and the other becomes a slim bar below it; click the bar to switch.
 - **Paste** (Ctrl+V) anywhere: text goes to the text box, and a copied image or screenshot is added to the files.
 - **Drag and drop** files anywhere on the window, or use **Choose files**.
-- One **Send** button sends everything; it stays grayed out until there's something to send. Ctrl+Enter in the text box also sends.
-- The **Shared items** screen lists everything in the session. Text has Copy, images have a preview, Copy image and Download, and files have Download. **Delete** removes an item from every connected device.
-- Name each device in the header ("This device") so you can tell them apart.
+- One **Send** button uploads everything; it stays grayed out until there's something to send. Ctrl+Enter in the text box also sends. Uploads show progress in **Shared items**.
+- **Shared items** lists everything shared in the last 24 hours, from any device. Text has Copy, images have a preview and Copy image, and everything has Download. **Delete** removes an item for everyone.
+- Name each device in the header ("This device"); items show which device they came from.
 
-## How retention works (no server storage)
+## Limits
 
-- Items exist only in the memory of the open browser tabs.
-- When a device connects, its peers send it anything it's missing. If you reload a tab, it gets everything back as long as another tab in the session still holds a copy.
-- Items are removed from every tab 24 hours after they were created.
-- **If every tab holding an item is closed, the item is gone.** The page warns you before you close a tab that has items and no connected peers.
+- Files up to 100 MB each (Cloudflare's request size limit on the Free and Pro plans). Text up to 1 MB.
+- Items are deleted 24 hours after they were added. Anyone who gets past Access can see, download and delete everything in the space.
+- R2 bills for storage and operations beyond its free tier; with items deleted after a day, storage stays small.
 
 ## Files
 
-- `wrangler.jsonc`: Worker, static assets and Durable Object configuration.
-- `src/worker.js`: API routes, cookies, ICE/TURN configuration.
-- `src/room.js`: the per-session Durable Object (tokens, WebSocket signaling, idle cleanup).
-- `src/registry.js`: the global Durable Object (issued passphrases, rate limits).
-- `src/words.js`: the passphrase word list.
+- `wrangler.jsonc`: Worker, static assets, R2 bucket and Durable Object configuration.
+- `src/worker.js`: API routes and the Access requirement.
+- `src/access.js`: Cloudflare Access token check.
+- `src/hub.js`: the Durable Object holding the item list, change notifications and 24-hour cleanup.
 - `src/util.js`: shared helpers.
 - `public/`: the pages (`index.html`, `style.css`, `app.js`) and `_headers` for security headers.

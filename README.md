@@ -56,7 +56,7 @@ Until both are set, the deployed API refuses every request ("This site is not se
 
 Optionally, add a lifecycle rule to the bucket that deletes objects after 1 day (R2 → drop-tray-items → Settings → Object lifecycle rules) as a second safety net. The Hub already deletes items on time.
 
-## Using it
+## Usage
 
 - **Text** and **Files** start small, side by side. Whichever gets content expands, and the other becomes a slim bar below it; click the bar to switch.
 - **Paste** (Ctrl+V) anywhere: text goes to the text box, and a copied image or screenshot is added to the files.

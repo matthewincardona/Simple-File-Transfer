@@ -1,25 +1,32 @@
 // Signaling server for the P2P file transfer app.
-// It only authenticates devices and relays WebRTC handshake messages.
+// It creates sessions (rooms) identified by a 3-word passphrase, authenticates devices into them,
+// and relays WebRTC handshake messages between devices in the same session.
 // Transferred content never touches this server.
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const WORDS = require('./words');
 
 const PORT = Number(process.env.PORT) || 8080;
 const HOST = process.env.HOST || '0.0.0.0';
-const PASSPHRASE = process.env.PASSPHRASE || crypto.randomBytes(6).toString('base64url');
+const TRUST_PROXY = /^(1|true|yes)$/i.test(process.env.TRUST_PROXY || '');
 const ICE_SERVERS = process.env.ICE_SERVERS
   ? JSON.parse(process.env.ICE_SERVERS)
   : [{ urls: 'stun:stun.l.google.com:19302' }];
-const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
+const PASSPHRASE_WORDS = 3;
+const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;  // sign-in cookie lifetime
+const ROOM_IDLE_MS = 24 * 3600 * 1000;        // a session with nobody connected is removed after this
+const ISSUED_TTL_MS = 60 * 60 * 1000;         // a generated passphrase must be used to start a session within this
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 256 * 1024;
 
-const sessions = new Map(); // token -> expiresAt
-const clients = new Map(); // clientId -> { res, name, token }
-const loginFailures = new Map(); // ip -> { count, resetAt }
+const rooms = new Map();         // roomKey -> { passphrase, lastActive }
+const issued = new Map();        // passphrase -> expiresAt (generated, not yet started)
+const sessions = new Map();      // cookie token -> { roomKey, expiresAt }
+const clients = new Map();       // clientId -> { res, name, roomKey }
+const joinFailures = new Map();  // ip -> { count, resetAt }
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -28,12 +35,38 @@ const MIME = {
   '.svg': 'image/svg+xml',
 };
 
-function sha256(s) {
-  return crypto.createHash('sha256').update(String(s)).digest();
+// ---------- Passphrases ----------
+
+// Accepts any separators and case: "Maple  river-OTTER" -> "maple river otter".
+function normalize(input) {
+  return String(input || '').toLowerCase().replace(/[^a-z]+/g, ' ').trim();
 }
 
-function passphraseMatches(input) {
-  return crypto.timingSafeEqual(sha256(input), sha256(PASSPHRASE));
+function roomKey(passphrase) {
+  return crypto.createHash('sha256').update(passphrase).digest('hex');
+}
+
+function generatePassphrase() {
+  for (;;) {
+    const words = Array.from({ length: PASSPHRASE_WORDS }, () => WORDS[crypto.randomInt(WORDS.length)]);
+    if (new Set(words).size < words.length) continue; // no repeated words
+    const p = words.join(' ');
+    if (!issued.has(p) && !rooms.has(roomKey(p))) return p;
+  }
+}
+
+// ---------- HTTP helpers ----------
+
+function clientIp(req) {
+  if (TRUST_PROXY) {
+    const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    if (fwd) return fwd;
+  }
+  return req.socket.remoteAddress;
+}
+
+function isHttps(req) {
+  return req.socket.encrypted || (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https');
 }
 
 function parseCookies(req) {
@@ -45,15 +78,21 @@ function parseCookies(req) {
   return out;
 }
 
-function sessionToken(req) {
+// Returns { token, roomKey, room } for a valid sign-in cookie whose session still exists.
+function currentSession(req) {
   const token = parseCookies(req).ft_session;
-  if (!token) return null;
-  const exp = sessions.get(token);
-  if (!exp || exp < Date.now()) {
+  const s = token && sessions.get(token);
+  if (!s) return null;
+  const room = rooms.get(s.roomKey);
+  if (s.expiresAt < Date.now() || !room) {
     sessions.delete(token);
     return null;
   }
-  return token;
+  return { token, roomKey: s.roomKey, room };
+}
+
+function sessionCookie(req, token, maxAgeSec) {
+  return `ft_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSec}${isHttps(req) ? '; Secure' : ''}`;
 }
 
 function json(res, status, body, headers = {}) {
@@ -89,8 +128,8 @@ function sendEvent(res, event, data) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
-function broadcast(event, data, exceptId) {
-  for (const [id, c] of clients) if (id !== exceptId) sendEvent(c.res, event, data);
+function broadcast(key, event, data, exceptId) {
+  for (const [id, c] of clients) if (c.roomKey === key && id !== exceptId) sendEvent(c.res, event, data);
 }
 
 function cleanName(name) {
@@ -98,15 +137,14 @@ function cleanName(name) {
 }
 
 function tooManyFailures(ip) {
-  const f = loginFailures.get(ip);
-  if (!f || f.resetAt < Date.now()) return false;
-  return f.count >= 10;
+  const f = joinFailures.get(ip);
+  return !!f && f.resetAt > Date.now() && f.count >= 10;
 }
 
 function recordFailure(ip) {
   const now = Date.now();
-  const f = loginFailures.get(ip);
-  if (!f || f.resetAt < now) loginFailures.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+  const f = joinFailures.get(ip);
+  if (!f || f.resetAt < now) joinFailures.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
   else f.count++;
 }
 
@@ -126,38 +164,60 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+// ---------- Routes ----------
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const { pathname } = url;
 
   try {
-    if (req.method === 'POST' && pathname === '/api/login') {
-      const ip = req.socket.remoteAddress;
-      if (tooManyFailures(ip)) return json(res, 429, { error: 'Too many attempts. Try again later.' });
-      const body = await readJson(req);
-      if (!passphraseMatches(body.passphrase || '')) {
-        recordFailure(ip);
-        return json(res, 401, { error: 'Wrong passphrase' });
-      }
-      const token = crypto.randomBytes(32).toString('base64url');
-      sessions.set(token, Date.now() + SESSION_TTL_MS);
-      return json(res, 200, { ok: true }, {
-        'Set-Cookie': `ft_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}`,
-      });
+    // A fresh, unused passphrase for starting a new session. Called on every page load.
+    if (req.method === 'GET' && pathname === '/api/passphrase') {
+      const passphrase = generatePassphrase();
+      issued.set(passphrase, Date.now() + ISSUED_TTL_MS);
+      return json(res, 200, { passphrase });
     }
 
-    if (req.method === 'POST' && pathname === '/api/logout') {
-      const token = sessionToken(req);
-      if (token) sessions.delete(token);
-      return json(res, 200, { ok: true }, { 'Set-Cookie': 'ft_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
+    // Start (mode "create") or join (mode "join") a session.
+    if (req.method === 'POST' && pathname === '/api/session') {
+      const ip = clientIp(req);
+      const body = await readJson(req);
+      const passphrase = normalize(body.passphrase);
+      const key = roomKey(passphrase);
+
+      if (body.mode === 'create') {
+        const exp = issued.get(passphrase);
+        if (!exp || exp < Date.now() || rooms.has(key)) {
+          return json(res, 409, { error: 'That passphrase is no longer available. Generate a new one.' });
+        }
+        issued.delete(passphrase);
+        rooms.set(key, { passphrase, lastActive: Date.now() });
+      } else {
+        if (tooManyFailures(ip)) return json(res, 429, { error: 'Too many attempts. Try again in a few minutes.' });
+        if (!rooms.has(key)) {
+          recordFailure(ip);
+          return json(res, 404, { error: 'No session found with that passphrase. Check the words and try again.' });
+        }
+        rooms.get(key).lastActive = Date.now();
+      }
+
+      const token = crypto.randomBytes(32).toString('base64url');
+      sessions.set(token, { roomKey: key, expiresAt: Date.now() + SESSION_TTL_MS });
+      return json(res, 200, { ok: true, passphrase }, { 'Set-Cookie': sessionCookie(req, token, SESSION_TTL_MS / 1000) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/leave') {
+      const s = currentSession(req);
+      if (s) sessions.delete(s.token);
+      return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(req, '', 0) });
     }
 
     if (pathname.startsWith('/api/')) {
-      const token = sessionToken(req);
-      if (!token) return json(res, 401, { error: 'Not signed in' });
+      const s = currentSession(req);
+      if (!s) return json(res, 401, { error: 'Not in a session' });
 
       if (req.method === 'GET' && pathname === '/api/me') {
-        return json(res, 200, { ok: true, iceServers: ICE_SERVERS });
+        return json(res, 200, { ok: true, passphrase: s.room.passphrase, iceServers: ICE_SERVERS });
       }
 
       if (req.method === 'GET' && pathname === '/api/events') {
@@ -169,15 +229,18 @@ const server = http.createServer(async (req, res) => {
           Connection: 'keep-alive',
           'X-Accel-Buffering': 'no',
         });
-        const peers = [...clients].map(([pid, c]) => ({ id: pid, name: c.name }));
-        clients.set(id, { res, name, token });
+        const peers = [...clients].filter(([, c]) => c.roomKey === s.roomKey).map(([pid, c]) => ({ id: pid, name: c.name }));
+        clients.set(id, { res, name, roomKey: s.roomKey });
+        s.room.lastActive = Date.now();
         sendEvent(res, 'welcome', { id, peers });
-        broadcast('peer-joined', { id, name }, id);
+        broadcast(s.roomKey, 'peer-joined', { id, name }, id);
         const ping = setInterval(() => res.write(': ping\n\n'), 25000);
         req.on('close', () => {
           clearInterval(ping);
           clients.delete(id);
-          broadcast('peer-left', { id });
+          const room = rooms.get(s.roomKey);
+          if (room) room.lastActive = Date.now();
+          broadcast(s.roomKey, 'peer-left', { id });
         });
         return;
       }
@@ -185,9 +248,9 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST' && pathname === '/api/signal') {
         const { from, to, data } = await readJson(req);
         const sender = clients.get(from);
-        if (!sender || sender.token !== token) return json(res, 403, { error: 'Unknown sender' });
+        if (!sender || sender.roomKey !== s.roomKey) return json(res, 403, { error: 'Unknown sender' });
         const target = clients.get(to);
-        if (!target) return json(res, 404, { error: 'Peer is gone' });
+        if (!target || target.roomKey !== s.roomKey) return json(res, 404, { error: 'Peer is gone' });
         sendEvent(target.res, 'signal', { from, data });
         return json(res, 200, { ok: true });
       }
@@ -195,9 +258,9 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST' && pathname === '/api/rename') {
         const { id, name } = await readJson(req);
         const c = clients.get(id);
-        if (!c || c.token !== token) return json(res, 403, { error: 'Unknown client' });
+        if (!c || c.roomKey !== s.roomKey) return json(res, 403, { error: 'Unknown client' });
         c.name = cleanName(name);
-        broadcast('peer-renamed', { id, name: c.name }, id);
+        broadcast(s.roomKey, 'peer-renamed', { id, name: c.name }, id);
         return json(res, 200, { ok: true, name: c.name });
       }
 
@@ -211,11 +274,23 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// ---------- Housekeeping ----------
+
+setInterval(() => {
+  const now = Date.now();
+  const occupied = new Set([...clients.values()].map((c) => c.roomKey));
+  for (const [key, room] of rooms) {
+    if (!occupied.has(key) && now - room.lastActive > ROOM_IDLE_MS) rooms.delete(key);
+  }
+  for (const [p, exp] of issued) if (exp < now) issued.delete(p);
+  for (const [t, s] of sessions) if (s.expiresAt < now || !rooms.has(s.roomKey)) sessions.delete(t);
+  for (const [ip, f] of joinFailures) if (f.resetAt < now) joinFailures.delete(ip);
+}, 10 * 60 * 1000).unref();
+
 server.listen(PORT, HOST, () => {
   const nets = require('os').networkInterfaces();
   const addrs = Object.values(nets).flat().filter((n) => n && n.family === 'IPv4' && !n.internal);
-  console.log(`File transfer signaling server running on port ${PORT}`);
+  console.log(`Drop Tray running on port ${PORT} (${WORDS.length} passphrase words)`);
   console.log(`  Local:   http://localhost:${PORT}`);
   for (const a of addrs) console.log(`  Network: http://${a.address}:${PORT}`);
-  if (!process.env.PASSPHRASE) console.log(`\nNo PASSPHRASE set; generated one for this run: ${PASSPHRASE}`);
 });

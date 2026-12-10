@@ -66,40 +66,96 @@
     statusTimer = setTimeout(() => { $('status').textContent = ''; }, 6000);
   }
 
-  // ---------- Auth ----------
+  // ---------- Sessions: start a new one or join an existing one ----------
+  let sessionPassphrase = '';
+
   async function boot() {
     let res;
     try { res = await fetch('/api/me', { cache: 'no-store' }); } catch { res = null; }
     if (res && res.ok) {
-      iceServers = (await res.json()).iceServers || [];
+      const me = await res.json();
+      iceServers = me.iceServers || [];
+      sessionPassphrase = me.passphrase || '';
       showApp();
     } else {
       $('app').hidden = true;
       $('login').hidden = false;
-      $('passphrase').focus();
+      setStep('choose');
+      newPassphrase(); // a fresh one on every page load
     }
   }
 
-  $('login-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    $('login-error').textContent = '';
-    const res = await fetch('/api/login', {
+  function setStep(step) {
+    $('login').dataset.step = step;
+    $('step-choose').hidden = step !== 'choose';
+    $('new-form').hidden = step !== 'new';
+    $('join-form').hidden = step !== 'join';
+    $('new-error').textContent = '';
+    $('join-error').textContent = '';
+    if (step === 'join') $('join-pass').focus();
+    if (step === 'new') $('start-btn').focus();
+    if (step === 'choose') $('choose-new').focus();
+  }
+
+  async function newPassphrase() {
+    const btn = $('regen');
+    btn.classList.remove('spin');
+    void btn.offsetWidth;
+    btn.classList.add('spin');
+    $('start-btn').disabled = true;
+    const res = await fetch('/api/passphrase', { cache: 'no-store' }).catch(() => null);
+    if (res && res.ok) {
+      $('new-pass').textContent = (await res.json()).passphrase;
+      $('start-btn').disabled = false;
+    } else {
+      $('new-pass').textContent = '…';
+      $('new-error').textContent = 'Could not reach the server. Try again.';
+    }
+  }
+
+  async function enterSession(mode, passphrase, errorEl) {
+    errorEl.textContent = '';
+    const res = await fetch('/api/session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passphrase: $('passphrase').value }),
+      body: JSON.stringify({ mode, passphrase }),
     }).catch(() => null);
-    if (res && res.ok) {
-      $('passphrase').value = '';
+    if (res && res.ok) return true;
+    const body = res ? await res.json().catch(() => ({})) : {};
+    errorEl.textContent = body.error || 'Could not reach the server. Try again.';
+    return false;
+  }
+
+  $('choose-new').addEventListener('click', () => setStep('new'));
+  $('choose-join').addEventListener('click', () => setStep('join'));
+  for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', () => setStep('choose'));
+  $('regen').addEventListener('click', () => { $('new-error').textContent = ''; newPassphrase(); });
+
+  $('new-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('start-btn').disabled = true;
+    if (await enterSession('create', $('new-pass').textContent, $('new-error'))) boot();
+    else newPassphrase(); // it expired or was taken: offer a fresh one
+  });
+
+  $('join-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = e.submitter;
+    btn.disabled = true;
+    if (await enterSession('join', $('join-pass').value, $('join-error'))) {
+      $('join-pass').value = '';
       boot();
-    } else {
-      const body = res ? await res.json().catch(() => ({})) : {};
-      $('login-error').textContent = body.error || 'Could not reach the server';
     }
+    btn.disabled = false;
+  });
+
+  $('copy-pass').addEventListener('click', async () => {
+    showToast((await writeClipboard(sessionPassphrase)) ? 'Passphrase copied' : 'Could not copy. Select the words instead.');
   });
 
   $('logout').addEventListener('click', async () => {
-    if (items.size && !confirm('Signing out clears the items held in this tab. Continue?')) return;
-    await fetch('/api/logout', { method: 'POST' }).catch(() => {});
+    if (items.size && !confirm('Leaving clears the items held in this tab. Continue?')) return;
+    await fetch('/api/leave', { method: 'POST' }).catch(() => {});
     location.reload();
   });
 
@@ -108,6 +164,7 @@
     $('login').hidden = true;
     $('app').hidden = false;
     $('device-name').value = deviceName;
+    $('session-pass').textContent = sessionPassphrase;
     showView(savedView());
     connect();
     if (!started) {
@@ -554,21 +611,24 @@
     row.querySelector('.when').textContent = ago(item.createdAt);
   }
 
-  async function copyText(text, button) {
-    let ok = false;
+  async function writeClipboard(text) {
     try {
       await navigator.clipboard.writeText(text);
-      ok = true;
+      return true;
     } catch {
-      // navigator.clipboard is missing on plain-http LAN pages; fall back to execCommand.
+      // navigator.clipboard is missing on plain-http pages; fall back to execCommand.
       const ta = el('textarea', { value: text });
       ta.style.cssText = 'position:fixed;opacity:0';
       document.body.append(ta);
       ta.select();
-      ok = document.execCommand('copy');
+      const ok = document.execCommand('copy');
       ta.remove();
+      return ok;
     }
-    flash(button, ok ? 'Copied' : 'Copy failed');
+  }
+
+  async function copyText(text, button) {
+    flash(button, (await writeClipboard(text)) ? 'Copied' : 'Copy failed');
   }
 
   async function copyImage(item, button) {

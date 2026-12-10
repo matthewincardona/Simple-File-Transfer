@@ -5,8 +5,7 @@
       "name": "drop-tray",
       "runtimeExecutable": "node",
       "runtimeArgs": ["server.js"],
-      "port": 8080,
-      "env": { "PASSPHRASE": "local-dev-test" }
+      "port": 8080
     }
   ]
 }
